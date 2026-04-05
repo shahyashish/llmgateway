@@ -212,15 +212,12 @@ function shouldNotifyProviderError(logRow: ProcessedLogRow): boolean {
 		return false;
 	}
 
-	const statusCode = logRow.error_details?.statusCode;
-	if (statusCode !== undefined) {
-		return statusCode >= 500;
+	if (logRow.unified_finish_reason !== null) {
+		return NOTIFIABLE_PROVIDER_ERROR_REASONS.has(logRow.unified_finish_reason);
 	}
 
-	return (
-		logRow.unified_finish_reason === null ||
-		NOTIFIABLE_PROVIDER_ERROR_REASONS.has(logRow.unified_finish_reason)
-	);
+	const statusCode = logRow.error_details?.statusCode;
+	return statusCode !== undefined && statusCode >= 500;
 }
 
 export async function acquireLock(key: string): Promise<boolean> {
@@ -676,6 +673,7 @@ export async function batchProcessLogs(): Promise<void> {
 	}
 
 	const providerErrorLogs: ProviderErrorNotificationLog[] = [];
+	let shouldSendProviderErrorNotifications = false;
 
 	try {
 		await db.transaction(async (tx) => {
@@ -991,14 +989,7 @@ export async function batchProcessLogs(): Promise<void> {
 
 			logger.debug(`Marked ${logIds.length} logs as processed`);
 		});
-
-		if (providerErrorLogs.length > 0) {
-			await Promise.all(
-				providerErrorLogs.map(async (providerErrorLog) => {
-					await notifyProviderError(providerErrorLog);
-				}),
-			);
-		}
+		shouldSendProviderErrorNotifications = true;
 	} catch (error) {
 		logger.error(
 			"Error processing batch credit deductions",
@@ -1006,6 +997,10 @@ export async function batchProcessLogs(): Promise<void> {
 		);
 	} finally {
 		await releaseLock(CREDIT_PROCESSING_LOCK_KEY);
+	}
+
+	if (shouldSendProviderErrorNotifications && providerErrorLogs.length > 0) {
+		await Promise.all(providerErrorLogs.map(notifyProviderError));
 	}
 }
 
